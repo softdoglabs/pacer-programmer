@@ -159,6 +159,23 @@ describe("authoring and recovering a state machine", () => {
       ],
     };
     expect(compileMachine(machine)).toMatchObject({ ok: false });
+
+    // Beside a state that doesn't return, it says why rather than that the state went missing.
+    const beside: StateMachine = {
+      states: [
+        {
+          id: "main",
+          name: "MAIN",
+          body: body(ControlId.Stompswitch1, SwitchMessageType.Note, [60, 127, 0]),
+          transitions: [],
+        },
+        ...machine.states,
+      ],
+    };
+    expect(compileMachine(beside)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/"orphan" .*nothing enters it/),
+    });
   });
 });
 

@@ -408,6 +408,22 @@ describe("routing between states", () => {
     expect(offered).toEqual([...find(config, "MAIN1").presets, ...find(config, "MAIN3").presets]);
   });
 
+  it("clears a preset that comes before the state's own presets, and puts the copy there", () => {
+    // MAIN0 and MAIN1 enter LOOPR; MAIN2 and MAIN3 enter nothing. MAIN3 joining needs a copy, and
+    // MAIN2 is cleared for it: a slot ahead of LOOPR's own, which is what used to confuse the check.
+    const config = compiled(looper(4));
+    const main2 = find(config, "MAIN2").presets[0]!;
+    expect(main2).toBeLessThan(Math.min(...find(config, "LOOPR").presets));
+
+    const result = editRoute(config, { fromStateId: "MAIN3", controlId: A, stepNumber: 1, to: to("LOOPR") }, [main2], {
+      clearing: [main2],
+    });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.added).toEqual([main2]);
+    expect(jumpTarget(result.config, find(result.config, "MAIN3").presets[0]!, A, 1)).toBe(main2);
+    expect(find(result.config, "LOOPR").presets).toContain(main2);
+  });
+
   it("clears a preset for a copy even when that renames the state the route leaves", () => {
     /*
      * An id is the state's name, qualified by its slot only while another state shares the name.

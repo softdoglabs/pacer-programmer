@@ -150,6 +150,11 @@ export function compileMachine(machine: StateMachine): CompileResult {
   }
 
   if (instances.size === 0) return { ok: false, error: "A machine needs at least one state that doesn't return." };
+  // A state that depends on the way in, and that nothing reached, has no preset at all.
+  const unreached = machine.states.find((s) => returns(s) && ![...instances.values()].some((i) => i.stateId === s.id));
+  if (unreached) {
+    return { ok: false, error: `State "${unreached.id}" depends on the way in, but nothing enters it.` };
+  }
 
   /*
    * Copies that behave the same are one preset, as they are when the app builds them (`realize`):

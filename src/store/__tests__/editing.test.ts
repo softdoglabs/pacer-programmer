@@ -4,10 +4,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { recoverMachine } from "../../pacer/analysis";
 import { compileMachine } from "../../test/compileMachine";
-import { clearPreset, renamePreset, setStepType } from "../../pacer/editing";
+import { clearPreset, renamePreset, setStepType, updateStep } from "../../pacer/editing";
 import { loadFactoryDefaults } from "../../pacer/factoryDefaults";
-import { ControlId, SwitchMessageType, userPresetIndex } from "../../pacer/protocol/constants";
+import { ControlId, ExpressionMessageType, SwitchMessageType, userPresetIndex } from "../../pacer/protocol/constants";
 import { decodeSysex } from "../../pacer/protocol/decode";
+import { createEmptyPacerConfig, getOrCreateControl, getOrCreatePreset } from "../../pacer/protocol/types";
 import { hasUnsavedEdits } from "../editingSlice";
 import { usePacerStore } from "../pacerStore";
 
@@ -167,6 +168,40 @@ describe("editing", () => {
     );
     expect(typeOf(copies[0]!)).toBe(SwitchMessageType.CcToggle);
     expect(typeOf(copies[1]!)).toBe(SwitchMessageType.Note); // left behind, on purpose
+  });
+
+  it("leaves another preset's pedal alone when only the pedals tell them apart", () => {
+    // Same switches, different pedals: two presets that only look alike if the pedals are ignored.
+    const A2 = userPresetIndex(0, 2);
+    const config = createEmptyPacerConfig();
+    for (const [index, controller] of [
+      [A1, 7],
+      [A2, 11],
+    ] as const) {
+      const preset = getOrCreatePreset(config, index);
+      getOrCreateControl(preset, ControlId.Stompswitch1).steps[1] = {
+        channel: 0,
+        msgType: SwitchMessageType.CcToggle,
+        data: [52, 127, 0],
+        active: true,
+      };
+      getOrCreateControl(preset, ControlId.ExpressionPedal1).steps[1] = {
+        channel: 0,
+        msgType: ExpressionMessageType.MidiCc,
+        data: [controller, 0, 127],
+        active: true,
+      };
+    }
+    store().loadConfig(config, "Pedals");
+    store().jumpToPreset(A1);
+
+    // Lower A1's pedal maximum, the way the editor writes a field: the step's data with one byte changed.
+    store().applyPresetEdit((c, i) => updateStep(c, i, ControlId.ExpressionPedal1, 1, { data: [7, 0, 100] }));
+
+    const pedalOf = (preset: number) =>
+      store().board.config.presets[preset]?.controls[ControlId.ExpressionPedal1]?.steps[1]?.data;
+    expect(pedalOf(A1)).toEqual([7, 0, 100]);
+    expect(pedalOf(A2)).toEqual([11, 0, 127]);
   });
 
   it("follows the preset you're on when its slot moves, and says when a move is refused", () => {

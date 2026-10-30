@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Soft Dog Labs, LLC
 
-import { STEPS_PER_CONTROL, SWITCH_CONTROL_IDS, SwitchMessageType } from "../protocol/constants";
+import {
+  EXPRESSION_PEDAL_CONTROL_IDS,
+  STEPS_PER_CONTROL,
+  SWITCH_CONTROL_IDS,
+  SwitchMessageType,
+} from "../protocol/constants";
 import type { PacerConfig, Preset, Step } from "../protocol/types";
 
 /*
@@ -41,9 +46,12 @@ function normalizeStep(step: Step): unknown {
 /**
  * Everything about a preset that isn't its name or its destinations, in a fixed order so two
  * presets with the same behavior produce the same string whatever order their fields arrived in.
+ *
+ * Expression pedals count too. They can't navigate, but the editor changes every preset of a state
+ * at once, so leaving them out let an edit to one preset's pedal overwrite another's.
  */
 function behaviorKey(preset: Preset): string {
-  const controls = SWITCH_CONTROL_IDS.map((id) => {
+  const controls = [...SWITCH_CONTROL_IDS, ...EXPRESSION_PEDAL_CONTROL_IDS].map((id) => {
     const control = preset.controls[id];
     if (!control) return null;
     const steps = [];

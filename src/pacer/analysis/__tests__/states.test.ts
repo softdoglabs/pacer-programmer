@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   ControlId,
+  ExpressionMessageType,
   SwitchMessageType,
   presetIndexToPresetSelectTarget,
   userPresetIndex,
@@ -115,6 +116,19 @@ describe("presets that are really one state", () => {
     const missing = build([step(a, ControlId.Stompswitch1, 1, SwitchMessageType.PresetSelect, [5, 0, 0])]);
     getOrCreatePreset(missing, b);
     expect(presetStates(missing).map((s) => s.members)).toEqual([[a], [b]]);
+  });
+
+  it("doesn't group presets whose expression pedals do different things", () => {
+    const a = at(0, 1);
+    const b = at(0, 2);
+    // Same switches; the pedal sweeps volume on one and wah on the other.
+    const config = build([
+      step(a, ControlId.Stompswitch1, 1, SwitchMessageType.CcToggle, [52, 127, 0]),
+      step(b, ControlId.Stompswitch1, 1, SwitchMessageType.CcToggle, [52, 127, 0]),
+      step(a, ControlId.ExpressionPedal1, 1, ExpressionMessageType.MidiCc, [7, 0, 127]),
+      step(b, ControlId.ExpressionPedal1, 1, ExpressionMessageType.MidiCc, [11, 0, 127]),
+    ]);
+    expect(presetStates(config).map((s) => s.members)).toEqual([[a], [b]]);
   });
 
   it("names a state only when its members agree", () => {

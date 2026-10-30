@@ -7,7 +7,7 @@ import {
   SWITCH_CONTROL_IDS,
   SwitchMessageType,
 } from "../protocol/constants";
-import type { PacerConfig, Preset, Step } from "../protocol/types";
+import type { LedConfig, PacerConfig, Preset, Step } from "../protocol/types";
 
 /*
  * Presets that are really one state.
@@ -44,6 +44,17 @@ function normalizeStep(step: Step): unknown {
 }
 
 /**
+ * A light's fields in a fixed order. They're stored in whatever order they arrived — a file may
+ * list them in any order, and the editor adds missing ones in its own — so stringifying the stored
+ * object could tell two identical lights apart.
+ */
+function normalizeLed(led: LedConfig | undefined): unknown {
+  if (!led) return null;
+  const { midiFeedback, activeColor, inactiveColor, position } = led;
+  return { midiFeedback, activeColor, inactiveColor, position };
+}
+
+/**
  * Everything about a preset that isn't its name or its destinations, in a fixed order so two
  * presets with the same behavior produce the same string whatever order their fields arrived in.
  *
@@ -60,7 +71,7 @@ function behaviorKey(preset: Preset): string {
       steps.push(step ? normalizeStep(step) : null);
       // The LED belongs to the behavior: two presets that light a switch differently are not
       // the same state, even if they send the same thing.
-      steps.push(control.led[n] ?? null);
+      steps.push(normalizeLed(control.led[n]));
     }
     return { id, mode: control.controlMode ?? 0, steps };
   });

@@ -143,6 +143,19 @@ describe("presets that are really one state", () => {
     expect(presetStates(config).map((s) => s.members)).toEqual([[a], [b]]);
   });
 
+  it("groups presets whose lights are the same whatever order their fields were written in", () => {
+    // A file may list a light's fields in any order, and the editor adds missing ones in its own.
+    const a = at(0, 1);
+    const b = at(0, 2);
+    const config = build([
+      step(a, ControlId.Stompswitch1, 1, SwitchMessageType.CcToggle, [52, 127, 0]),
+      step(b, ControlId.Stompswitch1, 1, SwitchMessageType.CcToggle, [52, 127, 0]),
+    ]);
+    config.presets[a]!.controls[ControlId.Stompswitch1]!.led[1] = { activeColor: 3, inactiveColor: 4, position: 0 };
+    config.presets[b]!.controls[ControlId.Stompswitch1]!.led[1] = { position: 0, inactiveColor: 4, activeColor: 3 };
+    expect(presetStates(config).map((s) => s.members)).toEqual([[a, b]]);
+  });
+
   it("names a state only when its members agree", () => {
     const a = at(0, 1);
     const b = at(0, 2);

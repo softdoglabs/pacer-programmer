@@ -341,7 +341,7 @@ function whatChanged(
     for (const t of state.transitions) {
       if (t.viaStepping) continue;
       const got = r.transitions.find((x) => x.controlId === t.controlId && x.stepNumber === t.stepNumber);
-      const meant = meaning(t, contexts, copies, byId);
+      const meant = meaning(t, contexts, copies, byId, (id) => presetsOf.get(id)?.length ?? 0);
       const was = got ? readMeaning(got, readName) : "nothing";
       if (meant !== undefined && meant !== was) {
         return `${name(state)}'s ${switchName(t)} would come back meaning ${describe(was)} rather than ${describe(meant)}.`;
@@ -370,6 +370,8 @@ function meaning(
   contexts: string[],
   copies: number,
   byId: Map<string, MachineState>,
+  /** How many presets a state has once realized. */
+  copiesOf: (id: string) => number,
 ): string | undefined {
   if (t.to.kind === "state") return `->${t.to.id}`;
   if (contexts.length === 0) return undefined; // nothing enters: kept as it was
@@ -382,6 +384,11 @@ function meaning(
   if (copies === 1 && rows.every((r) => r.to === rows[0]!.to)) {
     return `->${rows[0]!.to === "back" ? rows[0]!.from : rows[0]!.to}`;
   }
+  // Every way in reaching one state of one preset is a jump to it, whichever rows say "back": that
+  // preset is the only place any of them can go, and the recovery reads it so.
+  const reached = new Set(rows.map((r) => (r.to === "back" ? r.from : r.to)));
+  const only = reached.size === 1 ? [...reached][0]! : undefined;
+  if (only !== undefined && copiesOf(only) === 1) return `->${only}`;
   if (rows.every((r) => r.to === "back")) return "return";
   const fixed = new Set(rows.map((r) => r.to));
   if (

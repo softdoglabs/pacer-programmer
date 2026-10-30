@@ -63,6 +63,18 @@ export function editRoute(
   if (missing) return { ok: false, error: `There's no state "${missing}" here.` };
 
   /*
+   * Going back, or a table by way in, needs a way in. With none there's no jump to write, so the
+   * route would be lost on the next read; and `realize` keeps a state nothing enters as it is,
+   * which left its fixed routes pointing at copies it had just freed.
+   */
+  if (change.to && change.to.kind !== "state" && entrantStates(before, change.fromStateId).length === 0) {
+    return {
+      ok: false,
+      error: `Nothing enters "${change.fromStateId}", so there's nowhere for that switch to go back to. Draw a route into it first.`,
+    };
+  }
+
+  /*
    * A route is a jump on every press. In Sequence mode a step fires only on its turn, and in
    * External step select only when another switch picks it, so a route written there would lead
    * somewhere only some of the time — which the machine has no way to say, and recovery only notes.

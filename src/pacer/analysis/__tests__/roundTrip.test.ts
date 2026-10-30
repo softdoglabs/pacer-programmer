@@ -4,7 +4,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { decodeSysex } from "../../protocol/decode";
-import { CURRENT_PRESET_INDEX, ControlId, FIRST_USER_PRESET_INDEX, SwitchMessageType } from "../../protocol/constants";
+import {
+  CURRENT_PRESET_INDEX,
+  ControlId,
+  ControlMode,
+  FIRST_USER_PRESET_INDEX,
+  SwitchMessageType,
+  presetIndexToPresetSelectTarget,
+} from "../../protocol/constants";
 import type { Preset } from "../../protocol/types";
 import { compileMachine } from "../../../test/compileMachine";
 import type { MachineState, MachineTarget, StateMachine } from "../model";
@@ -411,5 +418,60 @@ describe("nested and partial returns", () => {
     const compiled = compileMachine(machine);
     if (!compiled.ok) throw new Error(compiled.error);
     expect(shape(recoverMachine(compiled.config))).toEqual(shape(machine));
+  });
+});
+
+/*
+ * A machine's transition says which switch leads where, not on which press. On a switch in Sequence
+ * mode a jump fires only on its turn, and on External step select only when another switch picks
+ * it, so reading it as a plain route would say something the presets don't. It's still drawn — it
+ * does lead there — but the reader is told what the map leaves out.
+ */
+describe("jumps that only fire on some presses", () => {
+  const A1 = FIRST_USER_PRESET_INDEX;
+  const A2 = FIRST_USER_PRESET_INDEX + 1;
+
+  function sequencedJump(mode: ControlMode): Preset[] {
+    const jumping: Preset = {
+      index: A1,
+      name: "MAIN ",
+      controls: {
+        [ControlId.StompswitchA]: {
+          controlMode: mode,
+          steps: {
+            1: { channel: 0, msgType: SwitchMessageType.CcTrigger, data: [52, 127, 0], active: true },
+            2: {
+              channel: 0,
+              msgType: SwitchMessageType.PresetSelect,
+              data: [presetIndexToPresetSelectTarget(A2), 0, 0],
+              active: true,
+            },
+          },
+          led: {},
+        },
+      },
+      midiSettings: {},
+    };
+    const landing: Preset = { index: A2, name: "OTHER", controls: {}, midiSettings: {} };
+    return [jumping, landing];
+  }
+
+  it.each([
+    ["Sequence", ControlMode.Sequence],
+    ["External step select", ControlMode.ExternalStepSelect],
+  ])("says the map can't show which press jumps, in %s mode", (_, mode) => {
+    const [jumping, landing] = sequencedJump(mode);
+    const machine = recoverMachine({ presets: { [A1]: jumping, [A2]: landing }, globalFields: [] });
+    expect(machine.notes).toEqual([{ presetIndex: A1, message: expect.stringMatching(/A1's switch A .*which press/) }]);
+    // Still read as the route it is, so the map draws it.
+    const main = machine.states.find((s) => s.name === "MAIN ");
+    expect(main?.transitions).toEqual([
+      { controlId: ControlId.StompswitchA, stepNumber: 2, to: { kind: "state", id: "OTHER" } },
+    ]);
+  });
+
+  it("says nothing about a jump on a switch that fires every step at once", () => {
+    const [jumping, landing] = sequencedJump(ControlMode.AllStepsAtOnce);
+    expect(recoverMachine({ presets: { [A1]: jumping, [A2]: landing }, globalFields: [] }).notes).toEqual([]);
   });
 });

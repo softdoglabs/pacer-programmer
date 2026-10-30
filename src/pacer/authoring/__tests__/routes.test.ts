@@ -4,10 +4,16 @@
 import { describe, expect, it } from "vitest";
 import { compileMachine } from "../../../test/compileMachine";
 import { recoverMachine, type MachineState, type StateMachine } from "../../analysis";
-import { ControlId, SwitchMessageType, presetSelectTargetToIndex, userPresetIndex } from "../../protocol/constants";
+import {
+  ControlId,
+  ControlMode,
+  SwitchMessageType,
+  presetSelectTargetToIndex,
+  userPresetIndex,
+} from "../../protocol/constants";
 import type { PacerConfig, Preset } from "../../protocol/types";
 import { readFileSync } from "node:fs";
-import { clearPreset, isSparePreset } from "../../editing";
+import { clearPreset, isSparePreset, setControlMode } from "../../editing";
 import { decodeSysex } from "../../protocol/decode";
 import { clearablePresets, editRoute, movePreset, planRoute, switchUses, type RouteChange } from "..";
 
@@ -393,6 +399,27 @@ describe("routing between states", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toMatch(/only takes the first jump/);
+  });
+
+  it.each([
+    ["Sequence", ControlMode.Sequence],
+    ["External step select", ControlMode.ExternalStepSelect],
+  ])("refuses a route on a switch in %s mode, which wouldn't jump on every press", (_, mode) => {
+    const config = compiled(looper(2));
+    const main = find(config, "MAIN0");
+    const sequenced = main.presets.reduce((c, p) => setControlMode(c, p, B, mode), config);
+    for (const replace of [false, true]) {
+      const result = editRoute(sequenced, {
+        fromStateId: main.id,
+        controlId: B,
+        stepNumber: 1,
+        to: to("MAIN1"),
+        replace,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toMatch(/All at once/);
+    }
   });
 
   it("empties a switch when asked, so a route can take one that's already busy", () => {

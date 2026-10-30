@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Soft Dog Labs, LLC
 
-import { SwitchMessageType, presetIndexToLabel } from "../protocol/constants";
+import { ControlMode, SwitchMessageType, presetIndexToLabel } from "../protocol/constants";
 import type { PacerConfig } from "../protocol/types";
 import {
   dependsOnEntry,
@@ -61,6 +61,25 @@ export function editRoute(
   }
   const missing = leadsTo.find((id) => !before.states.some((s) => s.id === id));
   if (missing) return { ok: false, error: `There's no state "${missing}" here.` };
+
+  /*
+   * A route is a jump on every press. In Sequence mode a step fires only on its turn, and in
+   * External step select only when another switch picks it, so a route written there would lead
+   * somewhere only some of the time — which the machine has no way to say, and recovery only notes.
+   * Emptying the switch keeps its mode, so `replace` doesn't help either.
+   */
+  if (change.to) {
+    for (const member of members) {
+      const mode = config.presets[member]?.controls[change.controlId]?.controlMode ?? ControlMode.AllStepsAtOnce;
+      if (mode !== ControlMode.AllStepsAtOnce) {
+        const name = mode === ControlMode.Sequence ? "Sequence" : "External step select";
+        return {
+          ok: false,
+          error: `That switch is in ${name} mode, so a route on it wouldn't jump on every press. Set it to All at once first.`,
+        };
+      }
+    }
+  }
 
   /*
    * A press in the default mode fires every step but takes only the first jump it finds (the

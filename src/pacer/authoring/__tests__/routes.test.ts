@@ -209,6 +209,17 @@ describe("routing between states", () => {
     }
   });
 
+  it("refuses a switch that goes back on a state nothing enters, since there's nowhere to go back to", () => {
+    // Nothing enters MAIN2. A return there would write no jump at all, so nothing would read back.
+    const config = compiled(looper(3));
+    for (const target of [back, { kind: "byEntry" as const, routes: [] }]) {
+      const result = editRoute(config, { fromStateId: "MAIN2", controlId: A, stepNumber: 1, to: target });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toMatch(/Nothing enters "MAIN2"/);
+    }
+  });
+
   it("frees the copy a way in no longer needs when the route is taken away", () => {
     const config = compiled(looper(2));
     const result = applied(config, { fromStateId: "MAIN1", controlId: A, stepNumber: 1 });

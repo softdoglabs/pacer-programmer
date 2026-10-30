@@ -210,6 +210,30 @@ describe("routing between states", () => {
     expect(loop.state.transitions.find((t) => t.controlId === ControlId.StompswitchC)?.to).toEqual(to("MAIN0"));
   });
 
+  it("writes a table row that leads to the one-preset state it was entered from, which reads as going back", () => {
+    const config = compiled(looper(3));
+    const result = applied(config, {
+      fromStateId: "LOOPR",
+      controlId: ControlId.StompswitchC,
+      stepNumber: 1,
+      to: {
+        kind: "byEntry",
+        routes: [
+          { from: "MAIN0", to: to("MAIN2") },
+          { from: "MAIN1", to: to("MAIN1") },
+        ],
+      },
+    });
+    const loop = find(result.config, "LOOPR");
+    expect(loop.state.transitions.find((t) => t.controlId === ControlId.StompswitchC)?.to).toEqual({
+      kind: "byEntry",
+      routes: [
+        { from: "MAIN0", to: to("MAIN2") },
+        { from: "MAIN1", to: back },
+      ],
+    });
+  });
+
   it("stops going back, keeping one preset and freeing the rest", () => {
     const config = compiled(looper(2));
     const loop = find(config, "LOOPR");

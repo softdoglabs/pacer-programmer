@@ -322,10 +322,9 @@ export function whatWontSurvive(machine: StateMachine, config: PacerConfig, slot
     const copies = [...new Set(slots.filter((s) => s.stateId === stateId).map((s) => s.presetIndex))];
     const rows = contextsOf(stateId).map((from) => {
       const to = routeFrom(t.to, from);
-      return {
-        from: recoveredOf.get(from)?.id ?? "?",
-        to: to?.kind === "state" ? (recoveredOf.get(to.id)?.id ?? "?") : "back",
-      };
+      // Leading to the one-preset state it was entered from is going back: that preset is the way in.
+      const back = to?.kind !== "state" || (to.id === from && presetsOfState.get(from)?.size === 1);
+      return { from: recoveredOf.get(from)?.id ?? "?", to: back ? "back" : (recoveredOf.get(to.id)?.id ?? "?") };
     });
     if (copies.length === 1 && rows.length === 1) return `->${rows[0]!.to === "back" ? rows[0]!.from : rows[0]!.to}`;
     // Every way in reaching one state of one preset is a jump to it, whichever rows say "back":

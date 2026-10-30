@@ -362,6 +362,42 @@ describe("nested and partial returns", () => {
     expect(loopr?.transitions.find((t) => t.controlId === C)?.to).toEqual({ kind: "state", id: "MAIN0" });
   });
 
+  it("accepts a table row that leads to the one-preset state it was entered from, which is going back", () => {
+    // To MAIN2 from MAIN0, and to MAIN1 from MAIN1: the second row is back, MAIN1 being one preset.
+    const C = ControlId.StompswitchC;
+    const machine: StateMachine = {
+      states: [
+        state("main0", 60, [go(A, "loopr")]),
+        state("main1", 61, [go(A, "loopr")]),
+        state("main2", 62, []),
+        state("loopr", 70, [
+          back(A),
+          {
+            controlId: C,
+            stepNumber: 1,
+            to: {
+              kind: "byEntry",
+              routes: [
+                { from: "main0", to: { kind: "state", id: "main2" } },
+                { from: "main1", to: { kind: "state", id: "main1" } },
+              ],
+            },
+          },
+        ]),
+      ],
+    };
+    const compiled = compileMachine(machine);
+    if (!compiled.ok) throw new Error(compiled.error);
+    const loopr = recoverMachine(compiled.config).states.find((s) => s.name === "LOOPR");
+    expect(loopr?.transitions.find((t) => t.controlId === C)?.to).toEqual({
+      kind: "byEntry",
+      routes: [
+        { from: "MAIN0", to: { kind: "state", id: "MAIN2" } },
+        { from: "MAIN1", to: { kind: "return" } },
+      ],
+    });
+  });
+
   it("reads returns nested three deep", () => {
     const machine: StateMachine = {
       states: [

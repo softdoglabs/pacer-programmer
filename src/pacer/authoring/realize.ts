@@ -377,7 +377,9 @@ function meaning(
   if (contexts.length === 0) return undefined; // nothing enters: kept as it was
   const rows = contexts.map((from) => {
     const to = routeFrom(t.to, from);
-    return { from, to: to?.kind === "state" ? to.id : "back" };
+    // Leading to the one-preset state it was entered from is going back: that preset is the way in.
+    const back = to?.kind !== "state" || (to.id === from && copiesOf(from) === 1);
+    return { from, to: back ? "back" : to.id };
   });
   // One preset has one destination: the recovery reads it as the jump it is. A jump to a state of
   // several copies is only distinguishable as "back" — which is what one copy can't be.

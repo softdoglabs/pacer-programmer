@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Soft Dog Labs, LLC
 
-import { CURRENT_PRESET_INDEX, SwitchMessageType, presetIndexToLabel } from "../protocol/constants";
+import { CURRENT_PRESET_INDEX, ControlId, SwitchMessageType, presetIndexToLabel } from "../protocol/constants";
 import type { PacerConfig, Preset } from "../protocol/types";
 import type { EntryTarget, MachineState, MachineTransition, StateMachine } from "./model";
 import { presetStates } from "./states";
@@ -174,6 +174,21 @@ function readStates(
        */
       if (targets.some((t) => t === undefined)) continue;
 
+      /*
+       * A transition says which switch leads where, not on which press. A jump on a switch in
+       * Sequence mode fires only on its turn, and on External step select only when another switch
+       * picks it, so it's read as the route it is — it does lead there — and the reader is told
+       * what that leaves out.
+       */
+      const sometimes = perMember.find((p) => p.edge!.trigger.kind !== "press");
+      if (sometimes) {
+        const mode = sometimes.edge!.trigger.kind === "sequencePosition" ? "Sequence" : "External step select";
+        notes.push({
+          presetIndex: sometimes.member,
+          message: `${presetIndexToLabel(sometimes.member)}'s switch ${marking(controlId)} jumps only on some presses (it's in ${mode} mode), and the map can't show which press.`,
+        });
+      }
+
       // Worth being able to put aside when reading a map: it's what C and D do on every preset.
       const stepping = perMember.every((p) => isPlainStepping(config, p.edge!));
       const targetStates = new Set(targets.map((t) => stateOf.get(t!)));
@@ -276,4 +291,10 @@ function readStates(
 
 function targetIndexOf(edge: TransitionEdge): number | undefined {
   return edge.target.kind === "preset" ? edge.target.index : undefined;
+}
+
+/** A control by the marking printed on the hardware: "A", "1", "FS1". */
+function marking(controlId: number): string {
+  const name = Object.entries(ControlId).find(([, id]) => id === controlId)?.[0] ?? `0x${controlId.toString(16)}`;
+  return name.replace(/^Stompswitch/, "").replace(/^Footswitch/, "FS");
 }

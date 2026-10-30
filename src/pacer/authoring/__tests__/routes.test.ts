@@ -192,6 +192,24 @@ describe("routing between states", () => {
     expect(loop.state.transitions[0]!.to).toEqual(change.to);
   });
 
+  it("writes a table whose every row reaches the same one-preset state, which reads as a plain jump", () => {
+    const config = compiled(looper(2));
+    const result = applied(config, {
+      fromStateId: "LOOPR",
+      controlId: ControlId.StompswitchC,
+      stepNumber: 1,
+      to: {
+        kind: "byEntry",
+        routes: [
+          { from: "MAIN0", to: back },
+          { from: "MAIN1", to: to("MAIN0") },
+        ],
+      },
+    });
+    const loop = find(result.config, "LOOPR");
+    expect(loop.state.transitions.find((t) => t.controlId === ControlId.StompswitchC)?.to).toEqual(to("MAIN0"));
+  });
+
   it("stops going back, keeping one preset and freeing the rest", () => {
     const config = compiled(looper(2));
     const loop = find(config, "LOOPR");

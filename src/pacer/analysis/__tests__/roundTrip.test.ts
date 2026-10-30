@@ -333,6 +333,35 @@ describe("nested and partial returns", () => {
     expect(shape(recovered)).toEqual(shape(machine));
   });
 
+  it("accepts a table whose every row reaches the same one-preset state, which is a plain jump", () => {
+    // Back to MAIN0 from MAIN0, and to MAIN0 from MAIN1: MAIN0 either way, and MAIN0 is one preset.
+    const C = ControlId.StompswitchC;
+    const machine: StateMachine = {
+      states: [
+        state("main0", 60, [go(A, "loopr")]),
+        state("main1", 61, [go(A, "loopr")]),
+        state("loopr", 70, [
+          back(A),
+          {
+            controlId: C,
+            stepNumber: 1,
+            to: {
+              kind: "byEntry",
+              routes: [
+                { from: "main0", to: { kind: "return" } },
+                { from: "main1", to: { kind: "state", id: "main0" } },
+              ],
+            },
+          },
+        ]),
+      ],
+    };
+    const compiled = compileMachine(machine);
+    if (!compiled.ok) throw new Error(compiled.error);
+    const loopr = recoverMachine(compiled.config).states.find((s) => s.name === "LOOPR");
+    expect(loopr?.transitions.find((t) => t.controlId === C)?.to).toEqual({ kind: "state", id: "MAIN0" });
+  });
+
   it("reads returns nested three deep", () => {
     const machine: StateMachine = {
       states: [

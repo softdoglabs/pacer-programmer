@@ -328,6 +328,16 @@ export function whatWontSurvive(machine: StateMachine, config: PacerConfig, slot
       };
     });
     if (copies.length === 1 && rows.length === 1) return `->${rows[0]!.to === "back" ? rows[0]!.from : rows[0]!.to}`;
+    // Every way in reaching one state of one preset is a jump to it, whichever rows say "back":
+    // that preset is the only place any of them can go.
+    const reached = new Set(
+      contextsOf(stateId).map((from) => {
+        const to = routeFrom(t.to, from);
+        return to?.kind === "state" ? to.id : from;
+      }),
+    );
+    const only = reached.size === 1 ? [...reached][0]! : undefined;
+    if (only !== undefined && presetsOfState.get(only)?.size === 1) return `->${recoveredOf.get(only)?.id ?? "?"}`;
     if (rows.every((r) => r.to === "back")) return "return";
     const fixed = new Set(rows.map((r) => r.to));
     if (fixed.size === 1 && !fixed.has("back")) return `->${[...fixed][0]}`;

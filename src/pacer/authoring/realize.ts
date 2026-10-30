@@ -295,9 +295,15 @@ function whatChanged(
 ): string | undefined {
   const read = machineOf(config);
   const byId = new Map(after.states.map((s) => [s.id, s]));
+  /*
+   * Spare states are left out: new copies are allowed to take their presets, so a spare state's
+   * preset may by now be a copy of something else, and naming a recovered state by it would call
+   * that copy "EMPTY".
+   */
   const presetsOf = new Map<string, number[]>();
   for (const [classKey, members] of classes) {
     const stateId = instances.get(members[0]!)!.stateId;
+    if (skip.has(stateId)) continue;
     const preset = presetOf.get(classKey);
     if (preset !== undefined) presetsOf.set(stateId, [...(presetsOf.get(stateId) ?? []), preset]);
   }

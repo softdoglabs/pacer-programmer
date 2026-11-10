@@ -501,6 +501,72 @@ describe("nested and partial returns", () => {
     if (!compiled.ok) throw new Error(compiled.error);
     expect(shape(recoverMachine(compiled.config))).toEqual(shape(machine));
   });
+
+  /*
+   * A state of one preset has one destination per switch, so a jump back to the one preset that
+   * enters it would usually read as a plain jump. Here that would be wrong: the tuner is entered
+   * only from the looper copy MAIN enters, and goes back to it, so reading "the tuner goes to the
+   * looper" makes the tuner a second way into that copy — whose C leads to the tuner, where the
+   * copy the tuner really enters goes back. The copies would disagree, so the tuner goes back.
+   */
+  const C = ControlId.StompswitchC;
+  const D = ControlId.StompswitchD;
+  const table = (controlId: number, routes: [string, string | "back"][]) => ({
+    controlId,
+    stepNumber: 1,
+    to: {
+      kind: "byEntry" as const,
+      routes: routes.map(([from, to]) => ({
+        from,
+        to: to === "back" ? { kind: "return" as const } : { kind: "state" as const, id: to },
+      })),
+    },
+  });
+
+  it("reads a one-preset state inside a copy as going back when a jump would leave the copies disagreeing", () => {
+    const machine: StateMachine = {
+      states: [
+        state("main", 60, [go(D, "loopr")]),
+        state("loopr", 70, [
+          back(A),
+          table(C, [
+            ["tuner", "back"],
+            ["main", "tuner"],
+          ]),
+        ]),
+        state("tuner", 80, [go(A, "loopr"), back(D)]),
+      ],
+    };
+    const compiled = compileMachine(machine);
+    if (!compiled.ok) throw new Error(compiled.error);
+    const recovered = recoverMachine(compiled.config);
+    expect(recovered.notes).toEqual([]);
+    expect(shape(recovered)).toEqual(shape(machine));
+  });
+
+  it("settles which one-preset states go back, when each could but not both", () => {
+    // MAIN and EXTRA are each entered only from the looper copy entered from TOP, and both lead
+    // back to it; only one reading has every copy agree.
+    const machine: StateMachine = {
+      states: [
+        state("top", 60, [go(A, "loopr")]),
+        state("loopr", 70, [
+          table(A, [
+            ["main", "top"],
+            ["extra", "top"],
+            ["top", "main"],
+          ]),
+        ]),
+        state("main", 61, [back(A), go(B, "loopr"), go(C, "loopr"), go(D, "extra")]),
+        state("extra", 62, [go(A, "loopr"), back(C), go(D, "loopr")]),
+      ],
+    };
+    const compiled = compileMachine(machine);
+    if (!compiled.ok) throw new Error(compiled.error);
+    const recovered = recoverMachine(compiled.config);
+    expect(recovered.notes).toEqual([]);
+    expect(shape(recovered)).toEqual(shape(machine));
+  });
 });
 
 /*

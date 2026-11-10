@@ -124,6 +124,15 @@ describe("routing between states", () => {
     expect(loop.state.transitions).toEqual([{ controlId: A, stepNumber: 1, to: to("MAIN0") }]);
   });
 
+  it("draws a switch the way its presets read, whichever way it was drawn", () => {
+    // Only MAIN0 enters LOOPR, so "goes back" is LOOPR's A going to MAIN0: the presets it already
+    // has. Nothing is refused and nothing is written; the map draws the jump those presets are.
+    const config = sharedLooper();
+    const result = applied(config, { fromStateId: "LOOPR", controlId: A, stepNumber: 1, to: back });
+    expect(result.config.presets).toEqual(config.presets);
+    expect(find(result.config, "LOOPR").state.transitions).toEqual([{ controlId: A, stepNumber: 1, to: to("MAIN0") }]);
+  });
+
   it("makes a switch go back where it came from, with a copy per way in, when asked", () => {
     let config = applied(sharedLooper(), {
       fromStateId: "MAIN1",

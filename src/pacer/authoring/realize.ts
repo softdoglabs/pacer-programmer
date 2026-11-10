@@ -174,6 +174,20 @@ function write(
   // map still shows it, and the next route into it has somewhere to land.
   for (const state of after.states) {
     if (depends(state.id) && ![...instances.values()].some((i) => i.stateId === state.id)) {
+      /*
+       * Unless something entered it before. Its way back would then still point at the copy that
+       * used to enter it — which may be freed, or read as a way into that copy from nowhere. It
+       * happens a step removed, too: a looper made to go back that was the only way into a tuner
+       * and the tuner's own copies leaves all of them with nothing entering from outside.
+       */
+      const entered = (before.members[state.id] ?? []).some((m) => (before.waysIn[m] ?? []).length > 0);
+      if (entered) {
+        const wayBack = state.transitions.find((t) => t.to.kind !== "state")!;
+        return {
+          ok: false,
+          error: `That would leave nothing entering "${name(state)}", so its ${switchName(wayBack)} would have nowhere to go back to. Keep a route into it, or change that switch first.`,
+        };
+      }
       const key = `${state.id}<idle`;
       instances.set(key, { key, stateId: state.id, idle: true });
       targets.set(key, new Map(state.transitions.filter((t) => !t.viaStepping).map((t) => [slotKey(t), undefined])));

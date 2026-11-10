@@ -103,11 +103,115 @@ export function recoverMachine(config: PacerConfig): RecoveredMachine {
    * aside each round's way-back edges, until nothing more is learned. A design nested N deep
    * settles in N rounds; the bound only guards against a configuration that oscillates.
    */
-  let back = new Set<TransitionEdge>();
-  let reading = readStates(config, graph, groups, ids, stateOf, back);
-  for (let round = 0; round < groups.length && reading.back.size !== back.size; round++) {
-    back = reading.back;
-    reading = readStates(config, graph, groups, ids, stateOf, back);
+  const readInsideOut = (settled: ReadonlySet<TransitionEdge>, entering: ReadonlySet<TransitionEdge>) => {
+    let back = new Set(settled);
+    let reading = readStates(config, graph, groups, ids, stateOf, back, entering);
+    for (let round = 0; round < groups.length && reading.back.size + settled.size !== back.size; round++) {
+      back = new Set([...reading.back, ...settled]);
+      reading = readStates(config, graph, groups, ids, stateOf, back, entering);
+    }
+    return { ...reading, back };
+  };
+
+  /*
+   * Whether a reading is one the presets could be: every state's copies agree on where each switch
+   * leads from each way in, and the reading starts somewhere. A copy of a state that depends on the way in exists
+   * because something entered it, and that something was entered in turn, back to a state that
+   * doesn't depend on the way in. A reading where copies only enter one another, round in a circle,
+   * agrees with itself and describes nothing a design could have built.
+   */
+  const rooted = (r: Reading & { back: Set<TransitionEdge> }) => {
+    const depends = new Set(
+      r.states.filter((st) => st.transitions.some((t) => t.to.kind !== "state")).map((st) => st.id),
+    );
+    const reached = new Set(groups.flatMap((g, i) => (depends.has(ids[i]!) ? [] : g.members)));
+    const ways = new Map(groups.flatMap((g) => g.members).map((m) => [m, presetEntrants(config, m, graph, r.back)]));
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [m, w] of ways) {
+        if (!reached.has(m) && w.some((e) => reached.has(e))) {
+          reached.add(m);
+          grew = true;
+        }
+      }
+    }
+    return [...ways].every(([m, w]) => w.length === 0 || reached.has(m));
+  };
+  const agrees = (r: Reading & { back: Set<TransitionEdge> }) => r.disagreeing.length === 0 && rooted(r);
+
+  /*
+   * Read inside out, a jump back to the one preset that entered its own is going back when it leaves a
+   * copy, and a plain jump when it leaves a state of one preset, which has one destination per
+   * switch either way. Both are only the likelier reading of the same preset, and either can leave
+   * the copies of a state unable to agree:
+   *
+   * - A tuner of one preset, entered only from a looper copy and leading back to it, read as "the
+   *   tuner goes to the looper" is a second way into that copy — so the copy looks entered from the
+   *   tuner, while the copy the tuner really enters from elsewhere says something different from
+   *   the same way in. Read as going back, it's an arrival, and the copies agree.
+   * - A copy whose switch enters a state, landing on the very copy that entered it (it behaves just
+   *   like the one that would be entered, so they're one preset), reads as going back, and so stops
+   *   counting as a way in.
+   *
+   * Which to read the other way can't be settled one jump at a time: two tuners each entered only
+   * from the same looper copy can't both be going back to it, or nothing would enter it at all. So
+   * when the likelier reading disagrees, readings are tried with the fewest jumps read the other way
+   * first, in a fixed order, and the first that agrees is the one: one configuration, one reading.
+   * The candidates are the jumps back to a preset that enters the one they leave. The right reading
+   * has never needed more than two of them turned (in a sweep of the round-trip properties), and
+   * the search gives up, leaving the notes, well before it could take long: about 70 ms for a
+   * full device that can't be read, once per configuration.
+   */
+  let reading = readInsideOut(new Set(), new Set());
+  if (!agrees(reading)) {
+    const base = reading;
+    const singles = new Set(groups.filter((g) => g.members.length === 1).map((g) => g.members[0]!));
+    const flippable = groups
+      .flatMap((g) => g.members)
+      .sort((a, b) => a - b)
+      .flatMap((p) => graph.from[p] ?? [])
+      .filter((e) => {
+        const to = targetIndexOf(e);
+        return to !== undefined && e.trigger.kind === "press" && presetEntrants(config, e.from, graph).includes(to);
+      })
+      // A one-preset state's jump reads as a jump unless turned to going back; a copy's, back to a
+      // preset that entered it, reads as going back unless turned to entering.
+      .filter((e) => !singles.has(e.from) || !base.back.has(e));
+    /*
+     * A one-preset state goes back to a preset or it doesn't, so its jumps there turn together. A
+     * copy's are separate: one switch can go back to the copy that entered while another enters
+     * the state again, landing on that same copy.
+     */
+    const candidates: TransitionEdge[][] = [];
+    for (const e of flippable) {
+      const together = singles.has(e.from)
+        ? candidates.find(
+            (c) => singles.has(c[0]!.from) && c[0]!.from === e.from && targetIndexOf(c[0]!) === targetIndexOf(e),
+          )
+        : undefined;
+      if (together) together.push(e);
+      else candidates.push([e]);
+    }
+    let tries = 0;
+    found: for (let size = 1; size <= Math.min(candidates.length, MAX_FLIPS); size++) {
+      for (const picked of combinations(candidates, size)) {
+        if (++tries > MAX_READINGS_TRIED) break found;
+        const chosen = picked.flat();
+        const goingBack = new Set(chosen.filter((e) => singles.has(e.from)));
+        const tried = readInsideOut(goingBack, new Set(chosen.filter((e) => !singles.has(e.from))));
+        // Going back means arriving where you came from: that preset alone enters the one it leaves,
+        // and something else still enters it.
+        const arrives = (e: TransitionEdge) => {
+          const ways = presetEntrants(config, e.from, graph, tried.back);
+          const into = presetEntrants(config, targetIndexOf(e)!, graph, tried.back);
+          return ways.length > 0 && ways.every((w) => w === targetIndexOf(e)) && into.length > 0;
+        };
+        if (agrees(tried) && [...goingBack].every(arrives)) {
+          reading = tried;
+          break found;
+        }
+      }
+    }
   }
 
   const members: RecoveredMachine["members"] = {};
@@ -124,6 +228,8 @@ interface Reading {
   notes: RecoveryNote[];
   /** Edges that go back to whatever entered the preset they leave: not ways into where they land. */
   back: Set<TransitionEdge>;
+  /** Groups (by position) whose copies lead to different places from the same way in. */
+  disagreeing: number[];
 }
 
 function readStates(
@@ -133,11 +239,20 @@ function readStates(
   ids: string[],
   stateOf: Map<number, string>,
   backSoFar: ReadonlySet<TransitionEdge>,
+  /** Jumps to read as entering where they land, even though they go back to the preset that entered. */
+  entering: ReadonlySet<TransitionEdge>,
 ): Reading {
   const notes: RecoveryNote[] = [];
   const back = new Set<TransitionEdge>();
+  const disagreeing: number[] = [];
   const entrants = (m: number) => presetEntrants(config, m, graph, backSoFar);
   const copiesOf = new Map(groups.map((g, i) => [ids[i]!, g.members.length]));
+  // States of one preset read as going back somewhere (see `recoverMachine`).
+  const returning = new Set(
+    groups.flatMap((g, i) =>
+      g.members.length === 1 && (graph.from[g.members[0]!] ?? []).some((e) => backSoFar.has(e)) ? [ids[i]!] : [],
+    ),
+  );
 
   const states: MachineState[] = groups.map((group, i) => {
     const id = ids[i]!;
@@ -189,6 +304,18 @@ function readStates(
         });
       }
 
+      /*
+       * A copy's jump back to the one preset that entered it is an arrival there, not a way in —
+       * whatever else the switch turns out to read as. Marked before the readings below, since a
+       * switch that reads as a plain jump still goes back from this copy.
+       */
+      if (group.members.length > 1) {
+        for (const [k, { member, edge }] of perMember.entries()) {
+          const ways = entrants(member);
+          if (ways.length > 0 && ways.every((e) => e === targets[k]) && !entering.has(edge!)) back.add(edge!);
+        }
+      }
+
       // Worth being able to put aside when reading a map: it's what C and D do on every preset.
       const stepping = perMember.every((p) => isPlainStepping(config, p.edge!));
       const targetStates = new Set(targets.map((t) => stateOf.get(t!)));
@@ -206,10 +333,12 @@ function readStates(
       /*
        * With one copy, a switch leads to one place, whatever entered it. "Goes back to whatever
        * entered it" and "goes to A1" are then the same preset, and nothing in the dump says which was
-       * meant — so it reads as the jump it literally is. A second copy is what settles it.
+       * meant — so it reads as the jump it literally is. A second copy is what settles it, or the
+       * copies of another state that can't agree otherwise (see `recoverMachine`).
        */
       if (group.members.length === 1) {
-        fixed([...targetStates][0]);
+        if (backSoFar.has(perMember[0]!.edge!)) transitions.push({ controlId, stepNumber, to: { kind: "return" } });
+        else fixed([...targetStates][0]);
         continue;
       }
       /*
@@ -226,10 +355,12 @@ function readStates(
        * Every copy leading to one state of one preset is an ordinary jump, even where that preset
        * is also the way into a copy: LOOPR's B going to MAIN0 is "always MAIN0", not "back, when
        * entered from MAIN0". A state of several copies is different — "to MAIN" doesn't say which
-       * copy — so a jump to one is only fixed when it doesn't go back to the copy that entered.
+       * copy — so a jump to one is only fixed when it doesn't go back to the copy that entered. So
+       * is a state of one preset that goes back itself: "to TUNER" enters it afresh, to go back
+       * somewhere new, where going back to it returns to the TUNER that was already on its way.
        */
       const onlyTarget = targetStates.size === 1 ? [...targetStates][0] : undefined;
-      if (onlyTarget !== undefined && (copiesOf.get(onlyTarget) ?? 0) === 1) {
+      if (onlyTarget !== undefined && (copiesOf.get(onlyTarget) ?? 0) === 1 && !returning.has(onlyTarget)) {
         fixed(onlyTarget);
         continue;
       }
@@ -247,15 +378,15 @@ function readStates(
         for (const e of ways) {
           const from = stateOf.get(e);
           if (from === undefined) continue;
-          const to: EntryTarget = t === e ? { kind: "return" } : { kind: "state", id: stateOf.get(t)! };
+          const to: EntryTarget =
+            t === e && !entering.has(edge!) ? { kind: "return" } : { kind: "state", id: stateOf.get(t)! };
           const was = rows.get(from);
           if (was && JSON.stringify(was) !== JSON.stringify(to)) disagree = true;
           rows.set(from, to);
         }
-        // Back from every way into this copy: an arrival that isn't a way into where it lands.
-        if (ways.length > 0 && ways.every((e) => e === t)) back.add(edge!);
       }
       if (disagree) {
+        disagreeing.push(i);
         notes.push({
           presetIndex: group.members[0]!,
           message: `The copies of "${id}" lead to different places from the same way in, which no state can mean.`,
@@ -286,7 +417,26 @@ function readStates(
     return { id, ...(group.name !== undefined ? { name: group.name } : {}), body: bodyOf(first), transitions };
   });
 
-  return { states, notes, back };
+  return { states, notes, back, disagreeing };
+}
+
+/**
+ * How many jumps a reading may take the less likely way, and how many readings to try, before giving
+ * up. Measured on the round-trip properties: two jumps and 230 readings at most, across 1150
+ * searches that found the reading.
+ */
+const MAX_FLIPS = 3;
+const MAX_READINGS_TRIED = 500;
+
+/** Every way to choose `size` of `items`, in order. */
+function* combinations<T>(items: readonly T[], size: number, from = 0): Generator<T[]> {
+  if (size === 0) {
+    yield [];
+    return;
+  }
+  for (let i = from; i <= items.length - size; i++) {
+    for (const rest of combinations(items, size - 1, i + 1)) yield [items[i]!, ...rest];
+  }
 }
 
 function targetIndexOf(edge: TransitionEdge): number | undefined {

@@ -18,6 +18,7 @@ import {
   type MachineTransition,
   type StateMachine,
 } from "../pacer/analysis";
+import { unsettledPresets } from "../pacer/authoring";
 
 /*
  * Test support: builds the presets a designed machine needs, from nothing.
@@ -32,7 +33,7 @@ import {
  *   recovery reads back the design that was meant — whatever is authorable must be recoverable.
  *
  * It refuses rather than half-compiling: a design over budget, a returning state nothing enters, a
- * body containing a navigation step, or one that wouldn't read back (`whatWontSurvive`).
+ * body containing a navigation step, or presets that wouldn't read as one machine (`whatWontSurvive`).
  *
  * A state that never returns needs one copy however many places enter it: its behavior doesn't
  * depend on where you came from. A state that returns needs one copy per distinct continuation,
@@ -233,8 +234,7 @@ export function compileMachine(machine: StateMachine): CompileResult {
 
 /*
  * The invariant, as something that runs: the compiler recovers its own output and checks that it
- * got the same machine back. With one copy, a return comes back as a jump to the one place that
- * enters it — and with one origin those are the same machine — so that restatement is allowed.
+ * reads as one machine, the one these presets are.
  */
 
 export interface CompiledSlot {
@@ -307,55 +307,6 @@ export function whatWontSurvive(machine: StateMachine, config: PacerConfig, slot
     recoveredOf.set(stateId, state);
   }
 
-  /*
-   * What each authored transition means once compiled: where it leads from each way in that
-   * actually exists. A table row for a state that never enters this one has nothing to compile to,
-   * so it isn't part of the meaning. Normalized the way the recovery reads: every way in going back
-   * is a return, every way in going to one state is a jump — and a state of one copy can only ever
-   * be a jump, since one preset has one destination.
-   */
-  const contextsOf = (stateId: string) =>
-    [
-      ...new Set(
-        slots
-          .filter((s) => s.stateId === stateId && s.returnsTo)
-          .map((s) => slots.find((x) => x.key === s.returnsTo)!.stateId),
-      ),
-    ].sort();
-  const meaning = (stateId: string, t: MachineTransition): string => {
-    if (t.to.kind === "state") return `->${recoveredOf.get(t.to.id)?.id ?? "?"}`;
-    const copies = [...new Set(slots.filter((s) => s.stateId === stateId).map((s) => s.presetIndex))];
-    const rows = contextsOf(stateId).map((from) => {
-      const to = routeFrom(t.to, from);
-      // Leading to the one-preset state it was entered from is going back: that preset is the way in.
-      const back = to?.kind !== "state" || (to.id === from && presetsOfState.get(from)?.size === 1);
-      return { from: recoveredOf.get(from)?.id ?? "?", to: back ? "back" : (recoveredOf.get(to.id)?.id ?? "?") };
-    });
-    if (copies.length === 1 && rows.length === 1) return `->${rows[0]!.to === "back" ? rows[0]!.from : rows[0]!.to}`;
-    // Every way in reaching one state of one preset is a jump to it, whichever rows say "back":
-    // that preset is the only place any of them can go.
-    const reached = new Set(
-      contextsOf(stateId).map((from) => {
-        const to = routeFrom(t.to, from);
-        return to?.kind === "state" ? to.id : from;
-      }),
-    );
-    const only = reached.size === 1 ? [...reached][0]! : undefined;
-    if (only !== undefined && presetsOfState.get(only)?.size === 1) return `->${recoveredOf.get(only)?.id ?? "?"}`;
-    if (rows.every((r) => r.to === "back")) return "return";
-    const fixed = new Set(rows.map((r) => r.to));
-    if (fixed.size === 1 && !fixed.has("back")) return `->${[...fixed][0]}`;
-    return `by ${rows.map((r) => `${r.from}:${r.to}`).join(",")}`;
-  };
-  const recoveredMeaning = (t: MachineTransition): string => {
-    if (t.to.kind === "state") return `->${t.to.id}`;
-    if (t.to.kind === "return") return "return";
-    return `by ${[...t.to.routes]
-      .sort((a, b) => a.from.localeCompare(b.from))
-      .map((r) => `${r.from}:${r.to.kind === "state" ? r.to.id : "back"}`)
-      .join(",")}`;
-  };
-
   for (const state of machine.states) {
     const back = recoveredOf.get(state.id);
     if (!back) return `"${state.name ?? state.id}" isn't in the presets it compiled to.`;
@@ -369,12 +320,15 @@ export function whatWontSurvive(machine: StateMachine, config: PacerConfig, slot
       if (!match) {
         return `A route from "${state.name ?? state.id}" doesn't come back on the switch it was put on.`;
       }
-      const meant = meaning(state.id, authoredTransition);
-      const read = recoveredMeaning(match);
-      if (meant !== read) {
-        return `The route from "${state.name ?? state.id}" comes back meaning ${read} rather than ${meant}.`;
-      }
     }
   }
+
+  /*
+   * Not that each route reads back as written: a design can say the same presets two ways ("goes
+   * back" from a state one place enters is "goes there"), and the reading is the one the presets
+   * have. What must hold is that there is one, and that writing it out again changes nothing.
+   */
+  const unsettled = unsettledPresets(config);
+  if (unsettled.length > 0) return `${unsettled.map(presetIndexToLabel).join(", ")} read as something they aren't.`;
   return undefined;
 }

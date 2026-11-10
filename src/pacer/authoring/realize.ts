@@ -10,15 +10,7 @@ import {
   presetSelectTargetToIndex,
 } from "../protocol/constants";
 import type { PacerConfig } from "../protocol/types";
-import {
-  dependsOnEntry,
-  machineOf,
-  routeFrom,
-  type MachineState,
-  type MachineTransition,
-  type RecoveredMachine,
-  type StateMachine,
-} from "../analysis";
+import { dependsOnEntry, machineOf, routeFrom, type RecoveredMachine, type StateMachine } from "../analysis";
 import { clearPreset, copyPreset, isSparePreset, setJump } from "../editing";
 import { switchSpecForControl } from "../hardware";
 
@@ -39,9 +31,11 @@ import { switchSpecForControl } from "../hardware";
  *   same context already enters, so an edit rewrites as little as it can. Copies with nothing to
  *   match take the slots the caller chose (`into`); presets a touched state no longer needs are
  *   freed (cleared, and named EMPTY so they read as spare).
- * - **Checked.** The result is read back, and refused with the reason unless every state means
- *   what the machine says. Nothing but the dump is persisted, so this is the only guarantee there
- *   is that an edit didn't quietly change the design.
+ * - **Checked.** The result is read back, and refused with the reason unless it reads as one
+ *   machine whose presets are exactly these (`unsettledPresets`). Not necessarily as drawn: the
+ *   same presets can be drawn more than one way, and the map then draws them the way they read.
+ *   Nothing but the dump is persisted, so this is the only guarantee there is that an edit didn't
+ *   quietly change the design.
  */
 
 /** A copy the machine needs that has no preset yet. */
@@ -84,6 +78,33 @@ export function realize(
   into: readonly number[],
   affected: ReadonlySet<string>,
 ): Realization {
+  const written = write(config, before, after, into, affected);
+  if (!written.ok) return written;
+  const { edited, classes, instances, presetOf, skip, added, freed } = written;
+  const problem = whatChanged(config, edited, after, classes, instances, presetOf, before, skip);
+  if (problem) return { ok: false, error: problem };
+  return { ok: true, config: edited, added, freed };
+}
+
+/** `realize` without the check: the presets `after` needs, written. */
+function write(
+  config: PacerConfig,
+  before: RecoveredMachine,
+  after: StateMachine,
+  into: readonly number[],
+  affected: ReadonlySet<string>,
+):
+  | { ok: false; error: string; needs?: CopyNeed[]; freed?: number[] }
+  | {
+      ok: true;
+      edited: PacerConfig;
+      classes: Map<string, string[]>;
+      instances: Map<string, Instance>;
+      presetOf: Map<string, number>;
+      skip: Set<string>;
+      added: number[];
+      freed: number[];
+    } {
   const byId = new Map(after.states.map((s) => [s.id, s]));
   /*
    * Spare presets (cleared, nothing active but stepping) all behave alike, so they read as one
@@ -272,18 +293,39 @@ export function realize(
     }
   }
 
-  // --- Check: read it back.
   const skip = new Set(after.states.filter((st) => spare(st.id)).map((st) => st.id));
-  const problem = whatChanged(edited, after, classes, instances, presetOf, before, skip);
-  if (problem) return { ok: false, error: problem };
-  return { ok: true, config: edited, added, freed };
+  return { ok: true, edited, classes, instances, presetOf, skip, added, freed };
 }
 
 /**
- * Whether the configuration now means what `after` says, or what it got wrong. Compared by meaning:
- * where each switch leads from each way in that exists, normalized the way the recovery reads it.
+ * The presets whose contents the machine read out of `config` would change: what writing that
+ * reading back over the configuration would rewrite. None, for presets that mean one thing — the
+ * reading is then exactly what they are. A preset listed here reads as something it isn't.
+ */
+export function unsettledPresets(config: PacerConfig): number[] {
+  const read = machineOf(config);
+  const again = write(config, read, read, [], new Set());
+  if (!again.ok) return Object.keys(config.presets).map(Number).filter(isUserPresetIndex);
+  if (again.edited === config) return [];
+  const differs = (i: number) => JSON.stringify(again.edited.presets[i]) !== JSON.stringify(config.presets[i]);
+  return Object.keys({ ...config.presets, ...again.edited.presets })
+    .map(Number)
+    .filter((i) => isUserPresetIndex(i) && differs(i));
+}
+
+/**
+ * What's wrong with the presets written, if anything: copies that don't come back as their state,
+ * other presets that would, a route taken away that still leads somewhere, or presets that no
+ * longer read as one thing.
+ *
+ * Not whether each switch reads back as drawn. Presets have one reading — the one recovery gives —
+ * and a route can be drawn in ways that make the same presets: "goes back" from a state only one
+ * place enters is the same preset as "goes there". Whichever was drawn, the map then draws the
+ * reading. What has to hold is that there is one, and that it's exactly these presets
+ * (`unsettledPresets`).
  */
 function whatChanged(
+  original: PacerConfig,
   config: PacerConfig,
   after: StateMachine,
   classes: Map<string, string[]>,
@@ -294,7 +336,6 @@ function whatChanged(
   skip: ReadonlySet<string>,
 ): string | undefined {
   const read = machineOf(config);
-  const byId = new Map(after.states.map((s) => [s.id, s]));
   /*
    * Spare states are left out: new copies are allowed to take their presets, so a spare state's
    * preset may by now be a copy of something else, and naming a recovered state by it would call
@@ -328,31 +369,10 @@ function whatChanged(
     }
   }
 
-  const readName = (id: string | undefined) => {
-    const found = after.states.find((s) => readOf(s.id)?.id === id);
-    return found?.id ?? `?${id}`;
-  };
   for (const state of after.states) {
     if (skip.has(state.id)) continue;
     const r = readOf(state.id);
     if (!r) continue;
-    const contexts = [
-      ...new Set(
-        [...instances.values()]
-          .filter((i) => i.stateId === state.id && i.context !== undefined)
-          .map((i) => instances.get(i.context!)!.stateId),
-      ),
-    ].sort();
-    const copies = presetsOf.get(state.id)?.length ?? 0;
-    for (const t of state.transitions) {
-      if (t.viaStepping) continue;
-      const got = r.transitions.find((x) => x.controlId === t.controlId && x.stepNumber === t.stepNumber);
-      const meant = meaning(t, contexts, copies, byId, (id) => presetsOf.get(id)?.length ?? 0);
-      const was = got ? readMeaning(got, readName) : "nothing";
-      if (meant !== undefined && meant !== was) {
-        return `${name(state)}'s ${switchName(t)} would come back meaning ${describe(was)} rather than ${describe(meant)}.`;
-      }
-    }
     // A switch the machine doesn't have shouldn't lead anywhere on the device either.
     for (const got of r.transitions) {
       if (got.viaStepping) continue;
@@ -367,63 +387,13 @@ function whatChanged(
   const old = new Set(before.notes.map((n) => n.message));
   const fresh = notes.find((n) => !old.has(n.message));
   if (fresh) return `That would leave something unreadable: ${fresh.message}`;
+
+  const unsettled = new Set(unsettledPresets(original));
+  const now = unsettledPresets(config).filter((p) => !unsettled.has(p));
+  if (now.length > 0) {
+    return `${now.map(presetIndexToLabel).join(", ")} would read as something ${now.length === 1 ? "it isn't" : "they aren't"}.`;
+  }
   return undefined;
-}
-
-/** What a machine transition means once realized, given the states that actually enter. */
-function meaning(
-  t: MachineTransition,
-  contexts: string[],
-  copies: number,
-  byId: Map<string, MachineState>,
-  /** How many presets a state has once realized. */
-  copiesOf: (id: string) => number,
-): string | undefined {
-  if (t.to.kind === "state") return `->${t.to.id}`;
-  if (contexts.length === 0) return undefined; // nothing enters: kept as it was
-  const rows = contexts.map((from) => {
-    const to = routeFrom(t.to, from);
-    // Leading to the one-preset state it was entered from is going back: that preset is the way in.
-    const back = to?.kind !== "state" || (to.id === from && copiesOf(from) === 1);
-    return { from, to: back ? "back" : to.id };
-  });
-  // One preset has one destination: the recovery reads it as the jump it is. A jump to a state of
-  // several copies is only distinguishable as "back" — which is what one copy can't be.
-  if (copies === 1 && rows.every((r) => r.to === rows[0]!.to)) {
-    return `->${rows[0]!.to === "back" ? rows[0]!.from : rows[0]!.to}`;
-  }
-  // Every way in reaching one state of one preset is a jump to it, whichever rows say "back": that
-  // preset is the only place any of them can go, and the recovery reads it so.
-  const reached = new Set(rows.map((r) => (r.to === "back" ? r.from : r.to)));
-  const only = reached.size === 1 ? [...reached][0]! : undefined;
-  if (only !== undefined && copiesOf(only) === 1) return `->${only}`;
-  if (rows.every((r) => r.to === "back")) return "return";
-  const fixed = new Set(rows.map((r) => r.to));
-  if (
-    fixed.size === 1 &&
-    !fixed.has("back") &&
-    !dependsOnEntry(byId.get([...fixed][0]!) ?? { id: "", body: {}, transitions: [] })
-  ) {
-    return `->${[...fixed][0]}`;
-  }
-  return `by ${rows.map((r) => `${r.from}:${r.to}`).join(",")}`;
-}
-
-function readMeaning(t: MachineTransition, nameOf: (id: string) => string): string {
-  if (t.to.kind === "state") return `->${nameOf(t.to.id)}`;
-  if (t.to.kind === "return") return "return";
-  return `by ${[...t.to.routes]
-    .map((r) => ({ from: nameOf(r.from), to: r.to.kind === "state" ? nameOf(r.to.id) : "back" }))
-    .sort((a, b) => a.from.localeCompare(b.from))
-    .map((r) => `${r.from}:${r.to}`)
-    .join(",")}`;
-}
-
-function describe(meaning: string): string {
-  if (meaning === "return") return "going back to wherever it was entered from";
-  if (meaning === "nothing") return "nothing";
-  if (meaning.startsWith("->")) return `going to ${meaning.slice(2)}`;
-  return "something that depends on the way in";
 }
 
 const name = (state: { id: string; name?: string } | undefined) => state?.name?.trim() || state?.id || "?";

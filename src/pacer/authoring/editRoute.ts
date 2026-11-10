@@ -245,7 +245,14 @@ function edit(before: RecoveredMachine, change: RouteChange): StateMachine | str
     if (!dependsOnEntry(target)) continue;
     const ways = entrantStates(before, id);
     target.transitions = target.transitions.map((t): MachineTransition => {
-      const wanted = change.entering?.[slot(t)] ?? { kind: "return" as const };
+      /*
+       * A state that already enters this one isn't a new way in: its row stands unless the change
+       * says otherwise. Defaulting it to back rewrote where a second route into a looper led from
+       * there.
+       */
+      const given = change.entering?.[slot(t)];
+      if (!given && ways.includes(change.fromStateId)) return t;
+      const wanted = given ?? { kind: "return" as const };
       if (t.to.kind === "state") return t;
       if (t.to.kind === "return") {
         if (wanted.kind === "return") return t;
